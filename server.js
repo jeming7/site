@@ -2,6 +2,7 @@ const express = require('express');
 const path = require('path');
 const fs = require('fs').promises;
 const fetch = (...args) => import('node-fetch').then(({default: fetch}) => fetch(...args));
+const nodemailer = require('nodemailer');
 
 // Load environment variables from .env when present (do NOT commit .env)
 require('dotenv').config();
@@ -30,6 +31,72 @@ async function writeMessages(msgs) {
   await fs.writeFile(DATA_FILE, JSON.stringify(msgs, null, 2), 'utf8');
 }
 
+// Configure nodemailer transporter
+function createEmailTransporter() {
+  // Check if email is configured
+  if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) {
+    console.warn('Email not configured. Set EMAIL_USER and EMAIL_PASS in .env to enable email notifications.');
+    return null;
+  }
+
+  const emailService = process.env.EMAIL_SERVICE || 'gmail';
+
+  // Yahoo requires specific configuration
+  if (emailService.toLowerCase() === 'yahoo') {
+    return nodemailer.createTransport({
+      host: 'smtp.mail.yahoo.com',
+      port: 587,
+      secure: false, // use STARTTLS
+      auth: {
+        user: process.env.EMAIL_USER,
+        pass: process.env.EMAIL_PASS
+      }
+    });
+  }
+
+  // For other services (Gmail, Outlook, etc.)
+  return nodemailer.createTransport({
+    service: emailService,
+    auth: {
+      user: process.env.EMAIL_USER,
+      pass: process.env.EMAIL_PASS
+    }
+  });
+}
+
+async function sendContactEmail(entry) {
+  const transporter = createEmailTransporter();
+
+  if (!transporter) {
+    console.log('Email transporter not configured, skipping email notification');
+    return { success: false, reason: 'not_configured' };
+  }
+
+  const mailOptions = {
+    from: process.env.EMAIL_USER,
+    to: process.env.EMAIL_RECIPIENT || process.env.EMAIL_USER, // Send to yourself by default
+    subject: `New Contact Form Submission from ${entry.name}`,
+    html: `
+      <h2>New Contact Form Submission</h2>
+      <p><strong>Name:</strong> ${entry.name}</p>
+      <p><strong>Email:</strong> ${entry.email}</p>
+      <p><strong>Message:</strong></p>
+      <p>${entry.message.replace(/\n/g, '<br>')}</p>
+      <hr>
+      <p><small>Submitted at: ${entry.createdAt}</small></p>
+    `
+  };
+
+  try {
+    await transporter.sendMail(mailOptions);
+    console.log('Email notification sent successfully');
+    return { success: true };
+  } catch (err) {
+    console.error('Failed to send email notification:', err.message);
+    return { success: false, reason: err.message };
+  }
+}
+
 app.post('/api/contact', async (req, res) => {
   const { name, email, message } = req.body || {};
   if (!name || !email || !message) {
@@ -50,6 +117,10 @@ app.post('/api/contact', async (req, res) => {
     msgs.push(entry);
     await writeMessages(msgs);
     console.log('Saved message:', entry);
+
+    // Send email notification
+    await sendContactEmail(entry);
+
     return res.json({ success: true, message: 'Message received. Thanks!' });
   } catch (err) {
     console.error('Failed to save message', err);
