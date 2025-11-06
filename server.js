@@ -33,9 +33,23 @@ async function writeMessages(msgs) {
 
 // Configure nodemailer transporter
 function createEmailTransporter() {
-  // Check if email is configured
+  // Check if SendGrid API key is available (preferred for production)
+  if (process.env.SENDGRID_API_KEY) {
+    console.log('Using SendGrid for email delivery');
+    return nodemailer.createTransport({
+      host: 'smtp.sendgrid.net',
+      port: 465,
+      secure: true,
+      auth: {
+        user: 'apikey',
+        pass: process.env.SENDGRID_API_KEY
+      }
+    });
+  }
+
+  // Fallback to SMTP email configuration
   if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) {
-    console.warn('Email not configured. Set EMAIL_USER and EMAIL_PASS in .env to enable email notifications.');
+    console.warn('Email not configured. Set SENDGRID_API_KEY or EMAIL_USER and EMAIL_PASS in .env to enable email notifications.');
     return null;
   }
 
@@ -72,9 +86,13 @@ async function sendContactEmail(entry) {
     return { success: false, reason: 'not_configured' };
   }
 
+  // Use SendGrid verified sender or fallback to EMAIL_USER
+  const fromEmail = process.env.SENDGRID_FROM_EMAIL || process.env.EMAIL_USER;
+  const toEmail = process.env.EMAIL_RECIPIENT || process.env.EMAIL_USER;
+
   const mailOptions = {
-    from: process.env.EMAIL_USER,
-    to: process.env.EMAIL_RECIPIENT || process.env.EMAIL_USER, // Send to yourself by default
+    from: fromEmail,
+    to: toEmail,
     subject: `New Contact Form Submission from ${entry.name}`,
     html: `
       <h2>New Contact Form Submission</h2>
@@ -84,15 +102,22 @@ async function sendContactEmail(entry) {
       <p>${entry.message.replace(/\n/g, '<br>')}</p>
       <hr>
       <p><small>Submitted at: ${entry.createdAt}</small></p>
-    `
+    `,
+    replyTo: entry.email // Allow replying directly to the person who submitted
   };
 
   try {
-    await transporter.sendMail(mailOptions);
-    console.log('Email notification sent successfully');
+    console.log('Attempting to send email to:', process.env.EMAIL_RECIPIENT || process.env.EMAIL_USER);
+    const info = await transporter.sendMail(mailOptions);
+    console.log('Email notification sent successfully:', info.messageId);
     return { success: true };
   } catch (err) {
-    console.error('Failed to send email notification:', err.message);
+    console.error('Failed to send email notification:', err);
+    console.error('Error details:', {
+      message: err.message,
+      code: err.code,
+      command: err.command
+    });
     return { success: false, reason: err.message };
   }
 }
@@ -118,8 +143,14 @@ app.post('/api/contact', async (req, res) => {
     await writeMessages(msgs);
     console.log('Saved message:', entry);
 
-    // Send email notification
-    await sendContactEmail(entry);
+    // Send email notification asynchronously (don't block response)
+    // Use a timeout to prevent hanging
+    Promise.race([
+      sendContactEmail(entry),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Email timeout')), 10000))
+    ]).catch(err => {
+      console.error('Email sending failed or timed out:', err.message);
+    });
 
     return res.json({ success: true, message: 'Message received. Thanks!' });
   } catch (err) {
