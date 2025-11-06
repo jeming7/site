@@ -1,6 +1,10 @@
 const express = require('express');
 const path = require('path');
 const fs = require('fs').promises;
+const fetch = (...args) => import('node-fetch').then(({default: fetch}) => fetch(...args));
+
+// Load environment variables from .env when present (do NOT commit .env)
+require('dotenv').config();
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -32,6 +36,7 @@ app.post('/api/contact', async (req, res) => {
     return res.status(400).json({ error: 'Missing required fields (name, email, message).' });
   }
 
+
   const entry = {
     id: Date.now(),
     name,
@@ -52,12 +57,310 @@ app.post('/api/contact', async (req, res) => {
   }
 });
 
+// AI proxy endpoint: forwards the provided message to a Claude-compatible API.
+// Note: you MUST set CLAUDE_API_KEY and CLAUDE_API_URL in your environment (or .env).
+// Example .env:
+// CLAUDE_API_KEY=sk-... (do NOT commit this file)
+// CLAUDE_API_URL=https://api.anthropic.com/v1/complete
+app.post('/api/ai', async (req, res) => {
+  console.log('Received request:', req.body);
+  
+  const { message } = req.body || {};
+  if (!message) {
+    console.log('Missing message in request');
+    return res.status(400).json({ error: 'Missing "message" in request body.' });
+  }
+
+  const apiKey = process.env.CLAUDE_API_KEY;
+  const apiUrl = process.env.CLAUDE_API_URL;
+  
+  console.log('API URL:', apiUrl);
+  console.log('API Key present:', !!apiKey);
+  
+  if (!apiKey || !apiUrl) {
+    console.log('Missing API configuration');
+    return res.status(500).json({ error: 'AI API not configured. Set CLAUDE_API_KEY and CLAUDE_API_URL.' });
+  }
+
+  try {
+    // We're now using node-fetch, so this check is no longer needed
+
+    const payload = {
+      model: "claude-3-opus-20240229",
+      system: "You are a helpful AI assistant focused on providing accurate, concise, and actionable insights. Prioritize clarity and practical value in your responses. Avoid unnecessary verbosity while ensuring completeness.",
+      messages: [{
+        role: "user",
+        content: message
+      }],
+      max_tokens: 1000,
+      temperature: 0.7
+    };
+
+    console.log('Sending request to Claude API...');
+    console.log('Request payload:', JSON.stringify(payload, null, 2));
+    
+    console.log('API URL:', 'https://api.anthropic.com/v1/messages');
+    console.log('Headers:', {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${apiKey}`,
+      'anthropic-version': '2023-06-01'
+    });
+    
+    console.log('Sending request to Anthropic API...');
+    const r = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01'
+      },
+      body: JSON.stringify(payload),
+      agent: null, // Disable agent for direct connection
+      timeout: 30000, // 30 second timeout
+    });
+
+    console.log('Response status:', r.status);
+    const responseText = await r.text();
+    console.log('Raw response:', responseText);
+
+    if (!r.ok) {
+      console.error('Claude API Error Status:', r.status);
+      console.error('Claude API Error Response:', responseText);
+      throw new Error(`API request failed: ${r.status} ${responseText}`);
+    }
+
+    const responseData = JSON.parse(responseText);
+    console.log('Claude API Response:', responseData);
+    
+    if (responseData.content && responseData.content[0] && responseData.content[0].text) {
+      return res.json({ success: true, data: responseData.content[0].text });
+    } else if (responseData.error) {
+      console.error('Claude API Error:', responseData.error);
+      throw new Error(responseData.error.message || 'AI provider error');
+    } else {
+      throw new Error('Unexpected API response format');
+    }
+
+    // Extract the text content from Claude's response
+    if (json.content && Array.isArray(json.content)) {
+      const textContent = json.content
+        .filter(item => item.type === 'text')
+        .map(item => item.text)
+        .join(' ');
+      return res.json({ success: true, data: textContent });
+    } else if (json.error) {
+      console.error('Claude API Error:', json.error);
+      return res.status(500).json({ error: json.error.message || 'AI provider error' });
+    }
+    
+    return res.json({ success: true, data: JSON.stringify(json) });
+  } catch (err) {
+    console.error('AI proxy error', err);
+    return res.status(500).json({ error: 'Failed to call AI provider' });
+  }
+});
+
 // Simple endpoint to list saved messages (for local testing)
 app.get('/api/messages', async (req, res) => {
   const msgs = await readMessages();
   res.json(msgs);
 });
 
+// Gemini endpoint: forwards the provided message to the Google AI Studio Gemini API
+// Note: you MUST set GEMINI_API_KEY and GEMINI_API_URL in your environment (or .env)
+app.post('/api/gemini', async (req, res) => {
+  console.log('Received Gemini request:', req.body);
+  
+  const { message } = req.body || {};
+  if (!message) {
+    console.log('Missing message in request');
+    return res.status(400).json({ error: 'Missing "message" in request body.' });
+  }
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  
+  if (!apiKey) {
+    console.log('Missing API configuration');
+    return res.status(500).json({ error: 'Gemini API not configured. Set GEMINI_API_KEY in environment.' });
+  }
+
+  try {
+    const response = await fetch('https://generativelanguage.googleapis.com/v1/models/gemini-2.5-pro:generateContent?key=' + apiKey, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        contents: [{
+          role: "user",
+          parts: [{
+            text: "System instruction: You are a helpful AI assistant focused on providing accurate, concise, and actionable insights. Prioritize clarity and practical value in your responses. Avoid unnecessary verbosity while ensuring completeness.\n\nUser query: " + message
+          }]
+        }],
+        generationConfig: {
+          temperature: 0.7,
+          maxOutputTokens: 2048
+        }
+      })
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error('Gemini API Error:', response.status, errorText);
+      throw new Error(`Gemini API request failed: ${response.status} ${errorText}`);
+    }
+
+    const data = await response.json();
+    console.log('Gemini API Response:', JSON.stringify(data, null, 2));
+
+    // Check for errors first
+    if (data.error) {
+      throw new Error(data.error.message || 'Gemini API error');
+    }
+
+    if (data.candidates && data.candidates.length > 0) {
+      const candidate = data.candidates[0];
+
+      // Check if content.parts exists and has text
+      if (candidate.content && candidate.content.parts && candidate.content.parts.length > 0) {
+        return res.json({
+          success: true,
+          data: candidate.content.parts[0].text
+        });
+      }
+
+      // If parts is missing or empty, check finish reason
+      if (candidate.finishReason === 'MAX_TOKENS') {
+        return res.json({
+          success: false,
+          error: 'Gemini response was truncated due to MAX_TOKENS limit. The response may be incomplete.'
+        });
+      }
+
+      // Other finish reasons (SAFETY, RECITATION, etc.)
+      if (candidate.finishReason && candidate.finishReason !== 'STOP') {
+        return res.json({
+          success: false,
+          error: `Gemini response stopped with reason: ${candidate.finishReason}`
+        });
+      }
+    }
+
+    // If we get here, the response format was unexpected
+    console.error('Unexpected Gemini response format:', data);
+    throw new Error('Unexpected Gemini API response format: ' + JSON.stringify(data));
+  } catch (err) {
+    console.error('Gemini API error:', err);
+    return res.status(500).json({ error: err.message || 'Failed to call Gemini API' });
+  }
+});
+
+// GPT endpoint: forwards the provided message to the OpenAI GPT API
+// Note: you MUST set OPENAI_API_KEY in your environment (or .env)
+app.post('/api/gpt', async (req, res) => {
+  console.log('Received GPT request:', req.body);
+  
+  const { message } = req.body || {};
+  if (!message) {
+    console.log('Missing message in request');
+    return res.status(400).json({ error: 'Missing "message" in request body.' });
+  }
+
+  const apiKey = process.env.OPENAI_API_KEY;
+  
+  if (!apiKey) {
+    console.log('Missing API configuration');
+    return res.status(500).json({ error: 'GPT API not configured. Set OPENAI_API_KEY in environment.' });
+  }
+
+  try {
+    const response = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${apiKey}`
+      },
+      body: JSON.stringify({
+        model: "gpt-3.5-turbo",
+        messages: [{
+          role: "system",
+          content: "You are a helpful AI assistant focused on providing accurate, concise, and actionable insights. Prioritize clarity and practical value in your responses. Avoid unnecessary verbosity while ensuring completeness."
+        }, {
+          role: "user",
+          content: message
+        }],
+        max_tokens: 1000,
+        temperature: 0.7
+      })
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error('GPT API Error:', response.status, errorText);
+      throw new Error(`GPT API request failed: ${response.status} ${errorText}`);
+    }
+
+    const data = await response.json();
+    console.log('GPT API Response:', data);
+
+    if (data.choices && data.choices[0] && data.choices[0].message) {
+      return res.json({ 
+        success: true, 
+        data: data.choices[0].message.content 
+      });
+    } else {
+      throw new Error('Unexpected GPT API response format');
+    }
+  } catch (err) {
+    console.error('GPT API error:', err);
+    return res.status(500).json({ error: err.message || 'Failed to call GPT API' });
+  }
+});
+
+// Endpoint to list available Gemini models
+app.get('/api/gemini/models', async (req, res) => {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return res.status(500).json({ error: 'Gemini API not configured. Set GEMINI_API_KEY in environment.' });
+  }
+
+  try {
+    const response = await fetch('https://generativelanguage.googleapis.com/v1beta/models?key=' + apiKey);
+    const data = await response.json();
+    console.log('Available Gemini models:', data);
+    return res.json(data);
+  } catch (err) {
+    console.error('Error fetching Gemini models:', err);
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// Test endpoint to verify fetch functionality
+app.get('/api/test', async (req, res) => {
+  try {
+    console.log('Testing fetch functionality...');
+    const testUrl = 'https://httpbin.org/get';
+    const response = await fetch(testUrl);
+    const data = await response.json();
+    console.log('Test fetch successful:', data);
+    res.json({ success: true, message: 'Fetch is working' });
+  } catch (error) {
+    console.error('Test fetch failed:', error);
+    res.status(500).json({ error: `Fetch test failed: ${error.message}` });
+  }
+});
+
+// Test the environment configuration at startup
+console.log('Checking environment configuration...');
+console.log('API URL configured:', !!process.env.CLAUDE_API_URL);
+console.log('API Key configured:', !!process.env.CLAUDE_API_KEY);
+
 app.listen(PORT, () => {
   console.log(`Server running on http://localhost:${PORT}`);
+  console.log('Testing fetch availability...');
+  fetch('https://httpbin.org/get')
+    .then(r => r.json())
+    .then(() => console.log('Fetch is working correctly'))
+    .catch(err => console.error('Fetch test failed:', err));
 });
+// End of server.js

@@ -24,9 +24,43 @@
   <main>
     <section class="hero">
       <div class="container">
-        <h2>Welcome to your new website</h2>
-        <p>This is a simple, responsive starter site you can customize.</p>
-        <a class="btn" href="#about">Learn more</a>
+        <!-- Message input section -->
+        <div class="input-section">
+          <textarea id="hero-message" rows="4" placeholder="Type a message here..."></textarea>
+          <div class="hero-actions">
+            <button id="hero-add" class="btn" type="button">Submit message</button>
+            <button id="hero-clear" class="btn secondary" type="button">Clear output</button>
+          </div>
+        </div>
+
+        <!-- User prompts section -->
+        <div class="prompts-section">
+          <label for="user-prompts" class="output-label">Your Prompts</label>
+          <textarea id="user-prompts" rows="4" readonly placeholder="Your messages will appear here..."></textarea>
+        </div>
+
+        <!-- Refine button section -->
+        <div class="refine-section" style="text-align:center;margin:0.5rem 0;">
+          <button id="hero-refine" class="btn refine" type="button" style="display:none;">Refine further</button>
+        </div>
+
+        <!-- AI responses section -->
+        <div class="ai-responses">
+          <div class="response-row">
+            <div class="response-col">
+              <label for="claude-output" class="output-label claude-label">Claude Response</label>
+              <textarea id="claude-output" rows="6" readonly placeholder="Claude's response will appear here..."></textarea>
+            </div>
+            <div class="response-col">
+              <label for="gpt-output" class="output-label gpt-label">GPT Response</label>
+              <textarea id="gpt-output" rows="6" readonly placeholder="GPT's response will appear here..."></textarea>
+            </div>
+            <div class="response-col">
+              <label for="gemini-output" class="output-label gemini-label">Gemini Response</label>
+              <textarea id="gemini-output" rows="6" readonly placeholder="Gemini's response will appear here..."></textarea>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 
